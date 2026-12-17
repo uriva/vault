@@ -37,6 +37,17 @@ export {
   type VaultSecret,
 } from "./substitute.js";
 export {
+  buildOAuth1AuthorizationHeader,
+  buildOAuth1BaseStringUri,
+  buildOAuth1SignatureBaseString,
+  generateOAuth1Nonce,
+  normalizeOAuth1Parameters,
+  percentEncodeRfc3986,
+  signOAuth1HmacSha1,
+  type OAuth1Credentials,
+  type OAuth1SignOptions,
+} from "./oauth1.js";
+export {
   executeVaultProxyRequest,
   type VaultProxyBlockedError,
   type VaultProxyRequestInput,

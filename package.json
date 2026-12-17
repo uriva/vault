@@ -1,6 +1,6 @@
 {
   "name": "@uriv/vault",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Host-scoped secret vault and credential-injecting HTTP / TLS-MITM egress proxy for AI agents.",
   "license": "MIT",
   "type": "module",

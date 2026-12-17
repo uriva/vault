@@ -1,4 +1,5 @@
 import { hostAllowed, type HostMatchOptions } from "./host.js";
+import type { OAuth1Credentials } from "./oauth1.js";
 import {
   ALLOWED_BODY_AUTH_FIELDS,
   ALLOWED_URL_QUERY_PARAMS,
@@ -40,6 +41,7 @@ export interface TemplateSubstitutionSuccess {
   secretsUsed: string[];
   unsubstitutedPlaceholders: string[];
   unsubstitutedLocations: string[];
+  oauth1?: OAuth1Credentials;
 }
 
 export type TemplateSubstitutionResult =
@@ -67,6 +69,8 @@ const TEMPLATE_BOT_PATH_SOURCE =
   /\/bot\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}(?=\/|$)/.source;
 const PURE_TEMPLATE_CREDENTIAL_RE =
   /^(?:(?:Bearer|Basic|Token)\s+)?\{\{\s*[^{}]+?\s*\}\}$/i;
+const OAUTH1_EXACT_RE = /^\{\{\s*oauth1:([^{}]*)\s*\}\}$/i;
+const OAUTH1_PREFIX_RE = /\{\{\s*oauth1(?::|\s*\}\})/i;
 
 const DEFAULT_SENTINEL_PREFIX = "vlt_sec_";
 
@@ -511,6 +515,15 @@ export const substituteTemplateRequest = (input: {
   ): { ok: true; value: string } | SubstitutionError => {
     const trimmed = expr.trim();
     const secretOpts = { allowNewlines: options.allowNewlines };
+    if (/^oauth1:/i.test(trimmed)) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error:
+          "{{oauth1:...}} placeholder is only allowed as the entire value of the Authorization header.",
+      };
+    }
     if (/^base64:/i.test(trimmed)) {
       const spec = trimmed.slice(7);
       const colonIdx = spec.indexOf(":");
@@ -606,6 +619,80 @@ export const substituteTemplateRequest = (input: {
   });
   if (!queryRes.ok) return queryRes;
 
+  const resolveOAuth1Header = (
+    rawVal: string,
+  ): { ok: true; credentials: OAuth1Credentials } | SubstitutionError => {
+    const exactMatch = OAUTH1_EXACT_RE.exec(rawVal.trim());
+    if (!exactMatch) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error:
+          'Invalid {{oauth1:...}} Authorization header. Expected "Authorization: {{oauth1:CONSUMER_KEY:CONSUMER_SECRET:ACCESS_TOKEN:ACCESS_SECRET}}" (or "{{oauth1:CONSUMER_KEY:CONSUMER_SECRET::}}" for 2-legged OAuth 1.0a) with no prefix.',
+      };
+    }
+    const parts = exactMatch[1].split(":");
+    if (parts.length !== 4) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error:
+          "Invalid {{oauth1:...}} placeholder format. Expected 4 colon-separated fields: {{oauth1:CONSUMER_KEY:CONSUMER_SECRET:ACCESS_TOKEN:ACCESS_SECRET}} (or {{oauth1:CONSUMER_KEY:CONSUMER_SECRET::}} for 2-legged OAuth 1.0a).",
+      };
+    }
+    const [ckName, csName, tokName, tsName] = parts.map((p) => p.trim());
+    if (!ckName || !csName) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error:
+          "Invalid {{oauth1:...}} placeholder: consumer key and consumer secret names are required.",
+      };
+    }
+    if (!tokName && tsName) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error:
+          "Invalid {{oauth1:...}} placeholder: access token secret cannot be specified without an access token.",
+      };
+    }
+
+    const ckRes = resolveSingleSecret(ckName);
+    if (!ckRes.ok) return ckRes;
+    const csRes = resolveSingleSecret(csName);
+    if (!csRes.ok) return csRes;
+
+    let token: string | undefined;
+    if (tokName) {
+      const tokRes = resolveSingleSecret(tokName);
+      if (!tokRes.ok) return tokRes;
+      token = tokRes.value;
+    }
+
+    let tokenSecret: string | undefined;
+    if (tsName) {
+      const tsRes = resolveSingleSecret(tsName);
+      if (!tsRes.ok) return tsRes;
+      tokenSecret = tsRes.value;
+    }
+
+    return {
+      ok: true,
+      credentials: {
+        consumerKey: ckRes.value,
+        consumerSecret: csRes.value,
+        ...(token !== undefined ? { token } : {}),
+        ...(tokenSecret !== undefined ? { tokenSecret } : {}),
+      },
+    };
+  };
+
+  let oauth1Credentials: OAuth1Credentials | undefined;
   const outgoingHeaders = new Headers();
   for (const [rawKey, rawVal] of normalizeHeaderEntries(input.headers)) {
     const lowerKey = rawKey.toLowerCase();
@@ -614,6 +701,30 @@ export const substituteTemplateRequest = (input: {
       BLOCKED_REQUEST_HEADERS.has(lowerKey) ||
       lowerKey.startsWith("x-declare-")
     ) {
+      continue;
+    }
+    if (OAUTH1_PREFIX_RE.test(rawVal)) {
+      if (lowerKey !== "authorization") {
+        return {
+          ok: false,
+          status: 400,
+          code: "invalid_request",
+          error:
+            "{{oauth1:...}} placeholder is only allowed as the entire value of the Authorization header.",
+        };
+      }
+      if (oauth1Credentials) {
+        return {
+          ok: false,
+          status: 400,
+          code: "invalid_request",
+          error:
+            "Only one {{oauth1:...}} Authorization header is allowed per request.",
+        };
+      }
+      const oauthRes = resolveOAuth1Header(rawVal);
+      if (!oauthRes.ok) return oauthRes;
+      oauth1Credentials = oauthRes.credentials;
       continue;
     }
     const sub = substituteText(rawVal);
@@ -648,7 +759,14 @@ export const substituteTemplateRequest = (input: {
       new RegExp(TEMPLATE_PLACEHOLDER_SOURCE, "g"),
     )) {
       const trimmed = match[1].trim();
-      if (/^base64:/i.test(trimmed)) {
+      if (/^oauth1:/i.test(trimmed)) {
+        for (const part of trimmed.slice(7).split(":")) {
+          const clean = part.trim().toLowerCase();
+          if (!clean) continue;
+          const matched = secretByLower.get(clean);
+          if (matched) found.push(matched.name);
+        }
+      } else if (/^base64:/i.test(trimmed)) {
         const spec = trimmed.slice(7);
         const colonIdx = spec.indexOf(":");
         if (colonIdx === -1) {
@@ -691,6 +809,7 @@ export const substituteTemplateRequest = (input: {
     secretsUsed: Array.from(secretsUsed),
     unsubstitutedPlaceholders: scan.unsubstitutedPlaceholders,
     unsubstitutedLocations: scan.unsubstitutedLocations,
+    ...(oauth1Credentials ? { oauth1: oauth1Credentials } : {}),
   };
 };
 

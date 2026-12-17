@@ -1,4 +1,8 @@
 import { isBlockedPrivateHost } from "./host.js";
+import {
+  buildOAuth1AuthorizationHeader,
+  type OAuth1SignOptions,
+} from "./oauth1.js";
 import { SKIPPED_RESPONSE_HEADERS } from "./policy.js";
 import {
   buildRedactionPatterns,
@@ -78,6 +82,7 @@ export const executeVaultProxyRequest = async (input: {
   userAgent?: string;
   timeoutMs?: number;
   matchSubdomains?: boolean;
+  oauth1?: OAuth1SignOptions;
 }): Promise<VaultProxyResult> => {
   const baseFetch = input.baseFetch ?? globalThis.fetch;
   const marker = input.redactionMarker ?? DEFAULT_REDACTION_MARKER;
@@ -202,6 +207,19 @@ export const executeVaultProxyRequest = async (input: {
           ? `Found unsubstituted Vault placeholder(s) (${sub.unsubstitutedPlaceholders.map((n) => `{{${n}}}`).join(", ")}) in ${sub.unsubstitutedLocations.join(", ")}, which is not an allowed substitution position. Vault proxy only substitutes {{SECRET_NAME}} in HTTP headers, auth query parameters (e.g. token, api_key), /bot{{SECRET}}/ paths, and top-level auth JSON/form fields (e.g. token, _token, api_key, secret).`
           : "No {{SECRET_NAME}} placeholder was substituted in request headers, auth query parameters, or top-level auth body fields. Vault proxy only forwards requests that authenticate with a project Vault secret.",
     };
+  }
+
+  if (sub.oauth1) {
+    const authHeader = await buildOAuth1AuthorizationHeader({
+      method,
+      url: sub.url,
+      body: sub.hasBody ? sub.body : null,
+      contentType: sub.headers.get("content-type"),
+      credentials: sub.oauth1,
+      timestamp: input.oauth1?.timestamp,
+      nonce: input.oauth1?.nonce,
+    });
+    sub.headers.set("Authorization", authHeader);
   }
 
   const controller = new AbortController();

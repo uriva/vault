@@ -56,7 +56,14 @@ export const buildRedactionPatterns = (
     if (typeof val !== "string" || val.length < minLen) continue;
     addIfLongEnough(val);
     addIfLongEnough(bytesToLatin1(utf8Encoder.encode(val)));
-    addIfLongEnough(encodeURIComponent(val));
+    const urlEncoded = encodeURIComponent(val);
+    addIfLongEnough(urlEncoded);
+    addIfLongEnough(
+      urlEncoded.replace(
+        /[!'()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    );
     addIfLongEnough(toBase64Utf8(val));
     addIfLongEnough(toBase64Utf8(`${val}:`));
     addIfLongEnough(toBase64Utf8(`x-access-token:${val}`));
